@@ -1,74 +1,56 @@
-# Codex WeChat Station for Windows
+# Codex WeChat Station for Windows x64
 
-[简体中文](README.md) · [Source review](REVIEW.md)
+[简体中文](README.md) · [Releases](../../releases) · [Review](REVIEW.md)
 
-This bridge reads selected conversations from a logged-in Windows WeChat window, forwards text, images and documents to a separately running Codex HTTP backend, and optionally sends its answers back to WeChat.
+Read selected conversations from a logged-in Windows WeChat window, send text, original images and office documents to Codex, and optionally return its answers to WeChat. Management binds to localhost by default.
 
-**This repository distributes source code.** Installation downloads dependencies into a local `.venv`. Python, WeChat, the Codex HTTP backend and its token are not bundled. There is no standalone, offline-ready executable.
+## Download and install
 
-## Requirements
+Download **`codex-wechat-station-v1.1.0-windows-x64.zip`** from Releases. It bundles Python 3.12.10, Tkinter, installed Python dependencies, official Codex CLI 0.177.4, a local HTTP backend and launchers. No separate Python, Node.js or legacy port-3001 project is required.
 
-- Windows 10/11 and 64-bit Python 3.12 with the `py` launcher.
-- A logged-in WeChat 4.x desktop client with an available main window. Run the bridge in the same interactive desktop session. A background service session cannot directly access that desktop.
-- Internet access during dependency installation. wxauto4 availability and compatibility depend on its release and the installed WeChat version.
-- A separate backend implementing the HTTP contract below.
+GitHub's **Source code (zip)** and the Code menu provide source only. Source installation requires Python 3.12, the requirements, and the `runtime` directory from the full release.
 
-## Prepare the backend first
+1. Extract the full ZIP to a writable directory. Do not run it inside an archive viewer.
+2. Run `install.cmd`. It checks the bundled environment, creates default settings and generates a local random integration token. It does not change system PATH or enable collection.
+3. Run `login.cmd` and sign in to your own Codex account using its official login flow. Login and model requests require internet access and account entitlement, and may consume usage. Account state stays in `data\codex-home`. Publisher credentials are not included.
+4. Open logged-in WeChat in the same interactive Windows desktop session. Run `start.cmd`, which starts the backend and bridge and opens `http://127.0.0.1:8793/settings`.
+5. Add one test conversation and enable collection. Automatic replies are disabled initially. Verify behavior before enabling them.
 
-The default endpoint is `http://127.0.0.1:3001/api/chat`. **Cloning this repository does not install or start that service.** Backend source, an installer and a verified standalone backend distribution are currently absent, so this is not yet a complete one-click deployment.
+Python dependencies are already included. Codex still needs internet access. wxauto4 licensing, activation and supported WeChat versions are controlled by its upstream project. No third-party activation credentials are included. Our MIT license does not license third-party components.
 
-The backend must accept authenticated POST requests with `Authorization: Bearer <token>`. JSON fields include `message`, `caller`, optional `threadId`, and optional `images`. Images are absolute local paths, so the backend must be able to read those files on the same computer. The response uses SSE, with a final `data: {"reply":"answer","threadId":"thread identifier"}`, optional errors using `data: {"error":"reason"}`, and `data: [DONE]` to finish.
+## Backend and conversation state
 
-This is a custom protocol, not the generic OpenAI API. A Codex desktop installation cannot be assumed to expose it. Without a compatible backend, the settings page can open but answers cannot be generated.
+The included `local_backend.py` exposes a Bearer-token-protected SSE `/api/chat` endpoint on `127.0.0.1:3001`. The launcher connects the bridge automatically. It refuses to reuse an unrelated service occupying that port and does not terminate it.
 
-## Install and run
+The adapter calls the bundled official `codex exec --json` in a read-only sandbox with noninteractive approval behavior. It supports conversation, image and document analysis. It does not provide desktop control, plugin-installation dialogs or unrestricted system administration, and is not a full replacement for the desktop app.
 
-1. Download or clone into a writable folder, for example `D:\Apps\codex-wechat-station`.
-2. Open PowerShell in that folder and run the following. The execution-policy change applies only to this window.
+The adapter keeps up to 20 user/assistant messages and sends the last approximately 24000 characters as context. Each request starts a new CLI execution rather than resuming native CLI threads or tasks. Earlier images are not reattached automatically. Errors stay visible, and a timeout stops the CLI process owned by that request.
 
-   ```powershell
-   Set-ExecutionPolicy -Scope Process Bypass
-   .\install.ps1
-   ```
+If port 3001 is occupied, set `CODEX_BACKEND_PORT` to a free port in the PowerShell window running `start.ps1`. The management API has no login authentication. Keep its default loopback binding rather than exposing it with `CODEX_WECHAT_HOST`.
 
-3. Obtain the real integration token from your compatible backend. Save it as `codex-wechat-integration.token` in the project folder, or set its existing location before starting.
+## Features and limits
 
-   ```powershell
-   $env:CODEX_CHAT_URL = 'http://127.0.0.1:3001/api/chat'
-   $env:CODEX_WECHAT_TOKEN_PATH = 'D:\Private\codex-wechat-integration.token'
-   .\start.ps1
-   ```
+- Stored conversations remain on the left and listeners on the right. Membership changes save immediately.
+- Original images are attached to Codex requests. Saved files have download links in the message history.
+- Extraction supports TXT, CSV, Markdown, JSON, LOG, DOCX, XLSX, PPTX, PDF, ODT, ODS and ODP. Files over 50MB are saved without extraction. Legacy DOC/XLS/PPT and scanned-PDF OCR are not supported by the current bridge path.
+- Reply labels identify the sender and message excerpt, with numbered references for batches. These are text labels rather than native WeChat quote bubbles.
+- A compatibility match is included for a specific `Qt51514QWindowIcon` main window. Compatibility across all WeChat 4.x releases is not established.
+- Collection can be delayed while waiting for an answer. The backend handles one request at a time and explicitly rejects concurrent work as busy.
 
-4. Open the logged-in WeChat main window and visit `http://127.0.0.1:8793/settings`. Add one test conversation and enable collection. Collection and automatic replies are disabled on first installation. Verify text, images and files before enabling automatic replies.
-5. Keep the process window open. Press `Ctrl+C` there to stop. The bridge does not log in to WeChat or install a startup task.
+## Diagnose, stop and upgrade
 
-## Features and limitations
+Run `doctor.cmd` to inspect dependencies, Codex login status, backend availability and the WeChat window without printing tokens. A WeChat process alone does not prove that its main window is accessible. Run in the same interactive desktop session, not a logged-out Windows service session.
 
-- Stored conversations remain on the left, while the right side manages listeners. Listener changes save immediately. Successful manual additions clear the input.
-- Replies include the sender and a message excerpt. These are textual labels, not native WeChat quote bubbles.
-- Original images are forwarded as local image inputs. Saved files have download links in the message history.
-- Text extraction supports TXT, CSV, Markdown, JSON, LOG, DOCX, XLSX, PPTX, PDF, ODT, ODS and ODP. Files above 50MB are saved without extraction. Legacy DOC/XLS/PPT files are not automatically parsed. The current call path does not OCR scanned PDFs.
-- Matching uses conversation names. WeChat UI changes can break collection. This source does not yet include compatibility for certain Qt top-level windows and is not verified across all WeChat 4.x builds.
-- Collection can wait while a reply is being generated. New messages may be delayed during long tasks. Connection keep-alives do not establish actual execution progress.
+Press `Ctrl+C` in the bridge window to stop collection. The local backend can remain running. Use `stop.cmd` to stop the bridge and backend owned by this installation. It does not close WeChat, sign out of Codex or stop other installations.
 
-## Configuration and privacy
+Stop the installation and privately back up `config.json`, databases, `attachments`, `data` and the integration token before upgrading. Preserve your own files when extracting the new version, then run `install.cmd`. Never publish a used installation directory.
 
-The installer creates `config.json` from `config.example.json` only when missing. Reinstalling preserves it. Settings, the database, logs and attachments stay in the project directory. The virtual environment depends on the operating system and Python version. Recreate it with the installer when moving to another computer.
+## Privacy, distribution and verification
 
-`CODEX_CHAT_URL` changes the backend endpoint. `CODEX_WECHAT_TOKEN_PATH` changes the token location. `LORA_CONFIG_PATH` is an optional vision-service configuration and is normally unnecessary. Set environment variables in the same PowerShell window used to start the bridge.
+Public packages must exclude chat data, databases, logs, attachments, tokens and login state. Runtime data is stored beside the extracted application. Messages and documents are sent to the signed-in Codex service. Automatic replies act as the logged-in WeChat account.
 
-The management page has no login authentication. This revision binds to `127.0.0.1` by default. `CODEX_WECHAT_HOST` can override it, but exposing the page without access controls can let other users read messages, download attachments and change settings. Keep it local unless you implement access controls.
+Python and Codex come from official releases. The Codex archive is checked against the upstream SHA-256 digest and the embedded Python archive against its official file listing. Bundled licenses and dependency metadata are retained. See [third-party components](THIRD_PARTY.md).
 
-`.gitignore` excludes runtime data and common credential files. It does not remove previously committed data or replace a publication review. Never publish `config.json`, `vision-config.json`, tokens, databases, logs, attachments or virtual environments. Message and attachment content goes to the configured backend, which may call external models. Automatic replies send messages as the logged-in WeChat account. Start with a test conversation.
+Runtime imports, installer parsing and backend protocol tests have been checked. Fresh-account login followed by real end-to-end WeChat interaction on a clean machine remains unverified. See [the review](REVIEW.md).
 
-## Troubleshooting
-
-- If `py` or Python 3.12 is missing, install the matching 64-bit Python release and launcher, then reopen PowerShell.
-- If dependency installation fails, inspect the original pip error and wxauto4 compatibility requirements. Do not continue as though installation succeeded.
-- If the WeChat window is missing, check login, main-window availability and desktop session. Some window types require driver changes.
-- If messages arrive without answers, check the separate backend, token, SSE contract and access to attachment paths.
-- Back up configuration, database files and attachments privately before upgrading. Stop the bridge before copying its live data, and exclude those backups from public packages.
-
-Python syntax and PowerShell parsing were checked during this review. A clean Windows/Python 3.12 installation and end-to-end WeChat test remain unverified. See [the review](REVIEW.md).
-
-The MIT license covers this repository's code. Dependencies and third-party software have their own licenses.
+The MIT license applies to this repository's own code.

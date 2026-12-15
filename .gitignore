@@ -16,3 +16,7 @@ vision-config.json
 *.bak
 backups/
 .venv*/
+runtime/
+data/
+workspace/
+build/

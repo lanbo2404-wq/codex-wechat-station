@@ -1,5 +1,21 @@
 # 源码检查 / Source review
 
+## v1.1.0 完整运行包更新 / Full runtime update
+
+本节取代下方早期检查中关于“缺少后端”的结论。新增 `local_backend.py`，使用官方 Codex CLI 的 JSONL 输出和最终回答文件实现本机 SSE 接口，使用独立账号目录、随机令牌、附件路径限制、只读沙箱和明确的错误收尾。历史上下文由适配器保存，CLI 原生任务不恢复。
+
+This revision includes a local backend adapter using official Codex CLI JSONL output and a final-answer file. It adds an isolated account directory, random token, attachment-path validation, read-only sandbox and explicit failures. Conversation context belongs to the adapter, not a resumed native CLI task.
+
+完整运行包附带 Python 3.12.10、官方 Tcl/Tk 文件、Codex CLI 0.177.4 和安装好的依赖。已验证全部依赖导入、pip 依赖一致性、安装入口、本机 HTTP 页面、未授权请求拒绝，以及 5 项后端测试。Tcl/Tk 通过读取官方 MSI 档案并解压 CAB 获得，没有运行 Windows Installer。修复了特定 Qt 微信窗口识别，并为本目录提供停止入口。
+
+The full package includes Python 3.12.10, official Tcl/Tk files, Codex CLI 0.177.4 and installed dependencies. Dependency imports, pip consistency, installer entry point, local HTTP services, unauthorized-request rejection and five backend tests were checked. Tcl/Tk was extracted from the official MSI as archive data, without running Windows Installer. A specific Qt-window compatibility match and an installation-scoped stop command were added.
+
+Codex 隔离账号检查结果为未登录，符合新包预期。没有使用、复制或分发发布者的登录凭据。完整包仍需用户自己的 Codex 登录、联网和已登录的微信，wxauto4 上游许可或激活要求仍适用。未完成全新账号的模型回答与微信端到端测试，不能据此宣称全面兼容或保证无风控风险。
+
+The isolated Codex account is not logged in, as expected for a clean package. No publisher credentials were copied or used. Users must sign in to Codex and WeChat themselves, and wxauto4 terms and activation requirements still apply. Fresh-account model replies and real WeChat end-to-end operation remain unverified.
+
+## 早期源码检查 / Earlier source review
+
 检查基准为提交 `9e6fc7d`。本次为源码与脚本检查，不代表完整安全审计或所有微信版本的兼容性认证。
 
 Reviewed baseline commit `9e6fc7d`. This is a source and script review, not a full security audit or certification across WeChat versions.

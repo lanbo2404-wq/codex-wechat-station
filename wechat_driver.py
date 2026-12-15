@@ -35,6 +35,11 @@ def has_logged_in_wechat_window():
         class_buffer = ctypes.create_unicode_buffer(256)
         user32.GetClassNameW(ctypes.c_void_p(hwnd), class_buffer, len(class_buffer))
         class_name = class_buffer.value
+        title_buffer = ctypes.create_unicode_buffer(256)
+        user32.GetWindowTextW(ctypes.c_void_p(hwnd), title_buffer, len(title_buffer))
+        if class_name == "Qt51514QWindowIcon" and title_buffer.value == "WeChat":
+            found = True
+            return False
         if class_name == "mmui::MainWindow" or class_name.startswith("WeChatMainWnd"):
             found = True
             return False
@@ -98,6 +103,8 @@ def apply_compatibility_patch():
                 if not _same_name(value, control.Name): return False
             elif key == "ClassName":
                 actual = control.ClassName
+                if value == "mmui::MainWindow" and actual == "Qt51514QWindowIcon" and control.Name == "WeChat":
+                    continue
                 if value != actual and not ({value, actual} <= {"mmui::MainWindow", "mmui::LoginWindow"}) and not ("TabBar" in value and "TabBar" in actual):
                     return False
             elif key == "ControlType" and value != control.ControlType: return False
