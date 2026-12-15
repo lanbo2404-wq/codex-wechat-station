@@ -1,0 +1,11 @@
+﻿{
+  "port": 8793,
+  "enabled": false,
+  "autoReply": false,
+  "imageForwardEnabled": true,
+  "documentReadingEnabled": true,
+  "documentMaxChars": 30000,
+  "contacts": [],
+  "pollIntervalSeconds": 9,
+  "historyLimit": 40
+}
