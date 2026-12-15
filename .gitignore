@@ -1,0 +1,11 @@
+﻿.venv/
+__pycache__/
+*.pyc
+config.json
+*.db
+*.db-*
+*.log
+attachments/
+codex-wechat-integration.token
+secrets.json
+.env
