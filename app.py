@@ -775,5 +775,5 @@ async function refresh(){try{await status();if(document.body.dataset.page==='cha
 if __name__ == "__main__":
     import uvicorn
     cfg = load_config()
-    uvicorn.run(app, host="0.0.0.0", port=int(cfg.get("port") or 8793), log_level="warning")
+    uvicorn.run(app, host=os.environ.get("CODEX_WECHAT_HOST", "127.0.0.1"), port=int(cfg.get("port") or 8793), log_level="warning")
 

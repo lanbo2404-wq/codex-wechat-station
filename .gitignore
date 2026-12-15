@@ -9,3 +9,10 @@ attachments/
 codex-wechat-integration.token
 secrets.json
 .env
+vision-config.json
+*.token
+*.pem
+*.key
+*.bak
+backups/
+.venv*/
