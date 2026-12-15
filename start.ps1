@@ -5,6 +5,8 @@ $python = Join-Path $root '.venv\Scripts\python.exe'
 if (Test-Path 'runtime\python\python.exe') { $python = Join-Path $root 'runtime\python\python.exe' }
 if (-not (Test-Path $python)) { throw 'Run install.ps1 first.' }
 if (-not (Test-Path 'config.json')) { throw 'Run install.cmd first.' }
+$settings = Get-Content 'config.json' -Raw -Encoding UTF8 | ConvertFrom-Json
+if ($settings.backendMode -eq 'bundled') {
 & $python -c 'from local_backend import prepare; prepare()'
 if ($LASTEXITCODE -ne 0) { throw 'Backend initialization failed.' }
 if (-not $env:CODEX_BACKEND_PORT) { $env:CODEX_BACKEND_PORT = '3001' }
@@ -25,6 +27,9 @@ if (-not $health) {
 }
 $env:CODEX_CHAT_URL = $backendUrl + '/api/chat'
 $env:CODEX_WECHAT_TOKEN_PATH = Join-Path $root 'codex-wechat-integration.token'
+} else {
+  Write-Host 'Using your existing AI backend. No model login or API key is configured by the WeChat bridge.'
+}
 Start-Process ('http://127.0.0.1:' + (Get-Content 'config.json' -Raw | ConvertFrom-Json).port + '/settings')
 & $python (Join-Path $root 'app.py')
 if ($LASTEXITCODE -ne 0) { throw 'The assistant exited with an error. See the output above.' }

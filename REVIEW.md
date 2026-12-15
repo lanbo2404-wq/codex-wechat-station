@@ -1,5 +1,11 @@
 # 源码检查 / Source review
 
+## v1.1.1：助手与模型认证分开 / Separate bridge and model authentication
+
+默认保留已有 AI 后端，安装、启动和诊断不再强制初始化随包 Codex 或要求重新登录。删除助手中直接读取模型 API key、调用 DeepSeek 识图的未用分支。原图、提示词转交和自动回复保留。随包 Codex 仅在明确选择 bundled 时启用。其他 bot 仍需兼容当前 SSE 适配协议。
+
+Existing-backend mode is now the default. The installer, launcher and diagnostics do not require bundled Codex initialization or sign-in. Unused direct model-provider calls were removed; original-image forwarding, prompts and automatic replies remain. Eight bridge/backend checks passed; target-machine WeChat delivery remains unverified.
+
 ## v1.1.0 完整运行包更新 / Full runtime update
 
 本节取代下方早期检查中关于“缺少后端”的结论。新增 `local_backend.py`，使用官方 Codex CLI 的 JSONL 输出和最终回答文件实现本机 SSE 接口，使用独立账号目录、随机令牌、附件路径限制、只读沙箱和明确的错误收尾。历史上下文由适配器保存，CLI 原生任务不恢复。

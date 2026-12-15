@@ -2,8 +2,6 @@
 from __future__ import annotations
 
 import hashlib
-import base64
-import mimetypes
 import json
 import os
 import sqlite3
@@ -26,10 +24,6 @@ LOG_PATH = ROOT / "wechat-station.log"
 ATTACH_DIR = ROOT / "attachments"
 TOKEN_PATH = Path(os.environ.get("CODEX_WECHAT_TOKEN_PATH", str(ROOT / "codex-wechat-integration.token")))
 CODEX_CHAT_URL = os.environ.get("CODEX_CHAT_URL", "http://127.0.0.1:3001/api/chat")
-VISION_CONFIG_CANDIDATES = (
-    Path(os.environ.get("LORA_CONFIG_PATH", "")) if os.environ.get("LORA_CONFIG_PATH") else None,
-    ROOT / "vision-config.json",
-)
 STOP = threading.Event()
 WORKER_LOCK = threading.Lock()
 STATUS = {"state": "stopped", "message": "采集已关闭", "checkedAt": 0, "workerPid": os.getpid()}
@@ -192,7 +186,9 @@ def capture_new(chat, rows, driver, initial_new_count=0):
 
 def codex_server_reply(scope: str, sender: str, text: str, image_paths=None) -> str:
     """通过 73 本机 Codex Server 的流式接口生成回复。"""
-    token = TOKEN_PATH.read_text(encoding="utf-8").strip()
+    cfg = load_config()
+    token_path = Path(str(cfg.get("backendTokenPath") or TOKEN_PATH))
+    token = token_path.read_text(encoding="utf-8").strip() if token_path.is_file() else ""
     with db() as conn:
         saved = conn.execute("SELECT thread_id FROM codex_threads WHERE scope=?", (scope,)).fetchone()
     payload = {"message": text, "caller": sender}
@@ -201,10 +197,10 @@ def codex_server_reply(scope: str, sender: str, text: str, image_paths=None) -> 
     if saved and str(saved["thread_id"] or "").strip():
         payload["threadId"] = str(saved["thread_id"]).strip()
     request = urllib.request.Request(
-        CODEX_CHAT_URL,
+        str(os.environ.get("CODEX_CHAT_URL") or cfg.get("backendUrl") or CODEX_CHAT_URL),
         data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
         method="POST",
-        headers={"Content-Type": "application/json; charset=utf-8", "Authorization": "Bearer " + token},
+        headers={"Content-Type": "application/json; charset=utf-8", **({"Authorization": "Bearer " + token} if token else {})},
     )
     result = None
     with urllib.request.urlopen(request, timeout=950) as response:
@@ -263,7 +259,6 @@ def codex_reply(row):
             text += "\n\n【图片输入】原始图片已随本条消息直接发送，请结合图片画面和其中的文字回答。"
         elif media_type == "file" and path.is_file() and cfg.get("documentReadingEnabled", True):
             from document_reader import read_document
-            vision_model = str(cfg.get("visionModel") or "deepseek-v4-flash-vision-exp")
             try:
                 extracted = read_document(path, max_chars=int(cfg.get("documentMaxChars") or 30000))
             except Exception as exc:
@@ -281,48 +276,6 @@ def codex_reply(row):
     return codex_server_reply("wechat:" + conversation, sender, text, direct_images)
 
 
-def analyze_image(path: Path, model_id: str) -> str:
-    lora_cfg = {}
-    for candidate in VISION_CONFIG_CANDIDATES:
-        if candidate and candidate.is_file():
-            try:
-                loaded = json.loads(candidate.read_text(encoding="utf-8-sig"))
-            except Exception:
-                continue
-            if loaded.get("api_key") or loaded.get("models"):
-                lora_cfg = loaded
-                break
-    entry = next((x for x in lora_cfg.get("models", []) if x.get("id") == model_id), None)
-    if not entry or not entry.get("vision"):
-        raise RuntimeError(f"视觉模型未配置：{model_id}")
-    if not lora_cfg.get("api_key"):
-        raise RuntimeError("视觉模型缺少 API Key")
-    mime = mimetypes.guess_type(path.name)[0] or "image/png"
-    data_url = f"data:{mime};base64," + base64.b64encode(path.read_bytes()).decode("ascii")
-    payload = {
-        "model": entry.get("model_name") or entry["id"],
-        "messages": [{"role": "user", "content": [
-            {"type": "text", "text": "请准确描述这张微信图片。先说明主体和场景，再完整抄录能看清的文字、数字、日期和金额；不确定的内容要明确说不确定。"},
-            {"type": "image_url", "image_url": {"url": data_url}},
-        ]}],
-        "max_tokens": 900,
-    }
-    req = urllib.request.Request(
-        str(entry.get("base_url") or "https://api.deepseek.com").rstrip("/") + "/chat/completions",
-        data=json.dumps(payload, ensure_ascii=False).encode("utf-8"), method="POST",
-        headers={"Content-Type": "application/json", "Authorization": "Bearer " + str(lora_cfg.get("api_key") or "")},
-    )
-    with urllib.request.urlopen(req, timeout=120) as response:
-        result = json.load(response)
-    message = ((result.get("choices") or [{}])[0].get("message") or {})
-    content = message.get("content") or ""
-    if isinstance(content, list):
-        answer = "".join(str(part.get("text") or "") if isinstance(part, dict) else str(part) for part in content).strip()
-    else:
-        answer = str(content).strip()
-    if not answer:
-        raise RuntimeError("视觉模型没有生成识图结果")
-    return answer
 
 
 def pending_messages():
@@ -634,8 +587,6 @@ async def api_settings(request: Request):
                contacts=contacts, manualContacts=manual, selectedContacts=selected,
                pollIntervalSeconds=max(2, min(120, int(body.get("pollIntervalSeconds") or 8))),
                historyLimit=max(10, min(200, int(body.get("historyLimit") or 40))),
-               visionEnabled=bool(body.get("visionEnabled", True)),
-               visionModel=str(body.get("visionModel") or "deepseek-v4-flash-vision-exp"),
                documentReadingEnabled=bool(body.get("documentReadingEnabled", True)),
                documentMaxChars=max(1000, min(100000, int(body.get("documentMaxChars") or 30000))))
     # General settings never overwrite listener changes saved in another request.
@@ -734,10 +685,10 @@ def api_control(action: str):
 
 HTML = r'''<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Codex微信助手</title><style>
  :root{font-family:"Microsoft YaHei",sans-serif;color:#172033;background:#f4f7fb}*{box-sizing:border-box}body{margin:0}header{height:68px;background:#10233f;color:white;display:flex;align-items:center;padding:0 26px;gap:26px}header b{font-size:22px}nav a{color:#cbd8ea;text-decoration:none;margin-right:18px}nav a:hover{color:white}.status{margin-left:auto;padding:8px 13px;border-radius:18px;background:#213b60}.wrap{display:grid;grid-template-columns:260px 1fr;min-height:calc(100vh - 68px)}aside{background:white;border-right:1px solid #dfe6ef;padding:18px}.chat{padding:15px;border-radius:10px;cursor:pointer;margin-bottom:8px}.chat:hover,.chat.on{background:#e8f2ff}.main{padding:24px;max-width:1000px;width:100%;margin:auto}.card{background:white;border:1px solid #dfe6ef;border-radius:14px;padding:22px;box-shadow:0 6px 20px #1b355012}.message{max-width:74%;padding:12px 15px;border-radius:14px;margin:13px 0;background:white;border:1px solid #dce4ee}.message.out{margin-left:auto;background:#dff6d8}.meta{font-size:12px;color:#768397;margin-bottom:6px}.badge{display:inline-block;padding:2px 7px;border-radius:10px;background:#eef2f7}.media{display:block;max-width:100%;max-height:420px;border-radius:10px;margin-top:9px}.filelink{display:inline-block;margin-top:9px;padding:9px 12px;border-radius:8px;background:#eef5ff;color:#1769d2;text-decoration:none}.error{color:#c83232}button{border:0;background:#1769d2;color:white;padding:10px 18px;border-radius:9px;cursor:pointer}.secondary{background:#edf4ff;color:#1769d2;border:1px solid #c7d8ef}.session-board{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin:12px 0 18px}.session-column{border:1px solid #dfe6ef;border-radius:10px;padding:12px;background:#fbfdff}.session-column h3{margin:0 0 4px;font-size:16px}.session-list{display:grid;gap:8px;margin-top:10px;overflow:visible}.session-item{display:flex;align-items:center;gap:8px;padding:9px 11px;border:1px solid #dfe6ef;border-radius:8px;background:white;font-weight:400;cursor:pointer}.session-item input{width:auto;margin:0}.session-hint{font-size:13px;color:#768397;margin:3px 0 12px}.empty-session{padding:12px;color:#8793a5;text-align:center}@media(max-width:700px){.session-board{grid-template-columns:1fr}}.settings-layout{display:grid;grid-template-columns:minmax(260px,.9fr) minmax(360px,1.4fr);gap:16px;align-items:start;margin-top:14px}.settings-panel{min-height:calc(100vh - 190px);border:1px solid #dfe6ef;border-radius:12px;padding:16px;background:#fbfdff}.settings-panel h3{margin:0 0 12px}.settings-panel input,.settings-panel textarea{background:white}@media(max-width:800px){.settings-layout{grid-template-columns:1fr}}body[data-page="settings"] .wrap{display:block}body[data-page="settings"] aside{display:none}body[data-page="settings"] .main{margin:0;max-width:1220px;padding-left:24px}.settings-panel input:not([type="checkbox"]),.settings-panel textarea{display:block;width:100%;padding:10px;border:1px solid #ccd5e2;border-radius:8px;margin:7px 0 16px}.settings-panel label{display:block;margin-top:8px}.settings{display:none}body[data-page="settings"] .settings{display:block}body[data-page="settings"] .conversation-ui{display:none}@media(max-width:700px){.wrap{grid-template-columns:1fr}aside{display:none}.main{padding:12px}.message{max-width:90%}}
- </style></head><body data-page="chat"><header><b>📮 Codex微信助手</b><nav><a href="/">对话</a><a href="/settings">设置</a></nav><span class="status" id="status">连接中…</span></header><div class="wrap"><aside id="chats"></aside><main><section class="conversation-ui"><div class="card"><h2 id="title">全部微信对话</h2><div id="messages"></div></div></section><section class="settings"><div class="card"><h2>Codex微信助手设置</h2><p>微信会话按名称匹配采集，不使用对话 ID。</p><div id="sessionList" class="settings-layout"><div class="settings-panel"><h3>选择与开关</h3><label><input class="switch" id="enabled" type="checkbox">开启微信采集</label><br><label><input class="switch" id="autoReply" type="checkbox">回答后自动发回微信</label><br><label><input class="switch" id="imageForwardEnabled" type="checkbox">传送微信图片给 Codex</label><div style="display:none"><input id="visionEnabled" type="checkbox"><input id="documentReadingEnabled" type="checkbox"><input id="visionModel" value=""><input id="documentMaxChars" value="30000"></div><hr style="border:0;border-top:1px solid #dfe6ef;margin:16px 0"><label>可选会话</label><div class="session-hint">勾选后移入右侧“已监听”</div><button class="secondary" type="button" onclick="loadSessions()">刷新会话</button><span id="sessionStatus" class="session-hint" style="margin-left:8px"></span><div id="availableSessions" class="session-list"></div></div><div class="settings-panel"><h3>开关细节</h3><div class="image-detail"><b>图片传送</b><div class="session-hint">收到微信图片后保存原图，再把图片文件直接传给 Codex 看图；不先转成文字。</div><div class="badge">保存目录：attachments</div></div><hr style="border:0;border-top:1px solid #dfe6ef;margin:16px 0"><label>已监听会话</label><div class="session-hint">取消勾选即可移回左侧</div><div id="monitoredSessions" class="session-list"></div><label>手动补充会话</label><div class="session-hint">每行一个，名称须与微信一致</div><textarea id="contacts" rows="3"></textarea><label>检查间隔（秒）</label><input id="interval" type="number" min="2" max="120"><label>网页保留的微信窗口条数</label><input id="limit" type="number" min="10" max="200"><button onclick="save()">保存设置</button><span id="saved" style="margin-left:12px"></span></div></div></div></section></main></div><script>
+ </style></head><body data-page="chat"><header><b>📮 Codex微信助手</b><nav><a href="/">对话</a><a href="/settings">设置</a></nav><span class="status" id="status">连接中…</span></header><div class="wrap"><aside id="chats"></aside><main><section class="conversation-ui"><div class="card"><h2 id="title">全部微信对话</h2><div id="messages"></div></div></section><section class="settings"><div class="card"><h2>Codex微信助手设置</h2><p>微信会话按名称匹配采集，不使用对话 ID。</p><div id="sessionList" class="settings-layout"><div class="settings-panel"><h3>选择与开关</h3><label><input class="switch" id="enabled" type="checkbox">开启微信采集</label><br><label><input class="switch" id="autoReply" type="checkbox">回答后自动发回微信</label><br><label><input class="switch" id="imageForwardEnabled" type="checkbox">传送微信图片给 Codex</label><div style="display:none"><input id="documentReadingEnabled" type="checkbox"><input id="documentMaxChars" value="30000"></div><hr style="border:0;border-top:1px solid #dfe6ef;margin:16px 0"><label>可选会话</label><div class="session-hint">勾选后移入右侧“已监听”</div><button class="secondary" type="button" onclick="loadSessions()">刷新会话</button><span id="sessionStatus" class="session-hint" style="margin-left:8px"></span><div id="availableSessions" class="session-list"></div></div><div class="settings-panel"><h3>开关细节</h3><div class="image-detail"><b>图片传送</b><div class="session-hint">收到微信图片后保存原图，再把图片文件直接传给 Codex 看图；不先转成文字。</div><div class="badge">保存目录：attachments</div></div><hr style="border:0;border-top:1px solid #dfe6ef;margin:16px 0"><label>已监听会话</label><div class="session-hint">取消勾选即可移回左侧</div><div id="monitoredSessions" class="session-list"></div><label>手动补充会话</label><div class="session-hint">每行一个，名称须与微信一致</div><textarea id="contacts" rows="3"></textarea><label>检查间隔（秒）</label><input id="interval" type="number" min="2" max="120"><label>网页保留的微信窗口条数</label><input id="limit" type="number" min="10" max="200"><button onclick="save()">保存设置</button><span id="saved" style="margin-left:12px"></span></div></div></div></section></main></div><script>
 let selected='',settingsDirty=false; const esc=s=>(s??'').toString().replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 window.savedSelectedContacts=[];
- async function status(){let x=await fetch('/api/status').then(r=>r.json());document.querySelector('#status').textContent=x.state==='running'?'● 微信：运行中':x.state==='stopped'?'○ 微信：已关闭':'⚠ '+x.message;let c=x.config||{};if(!settingsDirty){for(let [id,v] of [['enabled',c.enabled],['autoReply',c.autoReply],['imageForwardEnabled',c.imageForwardEnabled!==false],['visionEnabled',c.visionEnabled],['documentReadingEnabled',c.documentReadingEnabled]]){let e=document.querySelector('#'+id);if(e)e.checked=!!v}}let e=document.querySelector('#contacts');if(e&&!e.dataset.loaded&&!settingsDirty){window.savedSelectedContacts=c.selectedContacts||c.contacts||[];e.value=(c.manualContacts||[]).join('\n');e.dataset.loaded=1;document.querySelector('#interval').value=c.pollIntervalSeconds||8;document.querySelector('#limit').value=c.historyLimit||40;document.querySelector('#visionModel').value=c.visionModel||'deepseek-v4-flash-vision-exp';document.querySelector('#documentMaxChars').value=c.documentMaxChars||30000;if(document.body.dataset.page==='settings')loadSessions()}}
+ async function status(){let x=await fetch('/api/status').then(r=>r.json());document.querySelector('#status').textContent=x.state==='running'?'● 微信：运行中':x.state==='stopped'?'○ 微信：已关闭':'⚠ '+x.message;let c=x.config||{};if(!settingsDirty){for(let [id,v] of [['enabled',c.enabled],['autoReply',c.autoReply],['imageForwardEnabled',c.imageForwardEnabled!==false],['documentReadingEnabled',c.documentReadingEnabled]]){let e=document.querySelector('#'+id);if(e)e.checked=!!v}}let e=document.querySelector('#contacts');if(e&&!e.dataset.loaded&&!settingsDirty){window.savedSelectedContacts=c.selectedContacts||c.contacts||[];e.value=(c.manualContacts||[]).join('\n');e.dataset.loaded=1;document.querySelector('#interval').value=c.pollIntervalSeconds||8;document.querySelector('#limit').value=c.historyLimit||40;document.querySelector('#documentMaxChars').value=c.documentMaxChars||30000;if(document.body.dataset.page==='settings')loadSessions()}}
  function renderSessions(){let out=document.querySelector('#sessionList'),available=document.querySelector('#availableSessions'),monitored=document.querySelector('#monitoredSessions');if(!out||!available||!monitored)return;let chosen=new Set((window.selectedSessionNames||[]).map(s=>s.toLocaleLowerCase())),names=[...new Map([...(window.sessionNames||[]),...(window.selectedSessionNames||[])].map(x=>[x.toLocaleLowerCase(),x])).values()];let item=(name,checked)=>`<label class="session-item"><input type="checkbox" data-session="${esc(name)}" ${checked?'checked':''} onchange="toggleSession(this)">${esc(name)}</label>`;available.innerHTML=names.filter(n=>!chosen.has(n.toLocaleLowerCase())).map(n=>item(n,false)).join('')||'<div class="empty-session">没有可选会话</div>';monitored.innerHTML=names.filter(n=>chosen.has(n.toLocaleLowerCase())).map(n=>item(n,true)).join('')||'<div class="empty-session">尚未监听会话</div>';out.dataset.loaded='1'}
 function toggleSession(box){let key=box.dataset.session.toLocaleLowerCase(),map=new Map((window.selectedSessionNames||[]).map(x=>[x.toLocaleLowerCase(),x]));if(box.checked)map.set(key,box.dataset.session);else map.delete(key);window.selectedSessionNames=[...map.values()];settingsDirty=true;renderSessions()}
 async function loadSessions(){let out=document.querySelector('#sessionList'),note=document.querySelector('#sessionStatus');if(!out)return;note.textContent='正在读取…';try{if(out.dataset.loaded!=='1')window.selectedSessionNames=[...(window.savedSelectedContacts||[])];let x=await fetch('/api/wechat-sessions').then(r=>r.json());if(!x.ok)throw new Error(x.error||'尚无已发现或已采集的微信会话');window.sessionNames=x.sessions||[];renderSessions();note.textContent=`发现 ${x.sessions.length} 个，监听 ${window.selectedSessionNames.length} 个`;}catch(e){note.textContent=e.message}}
@@ -747,7 +698,7 @@ async function loadSessions(){let out=document.querySelector('#sessionList'),not
 async function chats(){let x=await fetch('/api/conversations').then(r=>r.json());document.querySelector('#chats').innerHTML='<h3>微信会话</h3><div class="chat '+(!selected?'on':'')+'" onclick="pick(\'\')">全部</div>'+x.conversations.map(c=>`<div class="chat ${selected===c.conversation?'on':''}" onclick='pick(${JSON.stringify(c.conversation)})'><b>${esc(c.conversation)}</b><div class="meta">${c.count} 条记录</div></div>`).join('')}
 function media(m){if(!m.media_path)return '';let u='/attachment/'+m.id,n=esc(m.media_name||'附件');if(m.media_type==='image')return `<a href="${u}" target="_blank"><img class="media" src="${u}" alt="${n}"></a>`;if(m.media_type==='video')return `<video class="media" src="${u}" controls></video><a class="filelink" href="${u}">下载 ${n}</a>`;return `<a class="filelink" href="${u}">📎 下载 ${n}</a>`}
 async function messages(){let u='/api/messages'+(selected?'?conversation='+encodeURIComponent(selected):'');let x=await fetch(u).then(r=>r.json());document.querySelector('#title').textContent=selected||'全部微信对话';document.querySelector('#messages').innerHTML=x.messages.map(m=>`<div class="message ${m.direction}"><div class="meta">${esc(m.conversation)} · ${esc(m.sender)} · ${new Date(m.created_at*1000).toLocaleString()} · <span class="badge">${esc(m.status)}</span></div><div>${esc(m.text).replace(/\n/g,'<br>')}</div>${media(m)}${m.error?`<div class="error">${esc(m.error)} <button onclick="retry(${m.id})">重试</button></div>`:''}</div>`).join('')}
- function pick(x){selected=x;chats();messages()}async function retry(id){await fetch('/api/retry/'+id,{method:'POST'});messages()}async function save(){let body={enabled:enabled.checked,autoReply:autoReply.checked,imageForwardEnabled:imageForwardEnabled.checked,visionEnabled:visionEnabled.checked,visionModel:visionModel.value,documentReadingEnabled:documentReadingEnabled.checked,documentMaxChars:documentMaxChars.value,contacts:syncContacts(),manualContacts:getManualContacts(),selectedContacts:getSelectedContacts(),pollIntervalSeconds:interval.value,historyLimit:limit.value};let response=await fetch('/api/settings',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});if(!response.ok)throw new Error('保存设置失败');settingsDirty=false;saved.textContent='已保存，约 1–2 秒生效';setTimeout(()=>saved.textContent='',2500);status()}
+ function pick(x){selected=x;chats();messages()}async function retry(id){await fetch('/api/retry/'+id,{method:'POST'});messages()}async function save(){let body={enabled:enabled.checked,autoReply:autoReply.checked,imageForwardEnabled:imageForwardEnabled.checked,documentReadingEnabled:documentReadingEnabled.checked,documentMaxChars:documentMaxChars.value,contacts:syncContacts(),manualContacts:getManualContacts(),selectedContacts:getSelectedContacts(),pollIntervalSeconds:interval.value,historyLimit:limit.value};let response=await fetch('/api/settings',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});if(!response.ok)throw new Error('保存设置失败');settingsDirty=false;saved.textContent='已保存，约 1–2 秒生效';setTimeout(()=>saved.textContent='',2500);status()}
 // Listener membership is persisted independently of the general settings form.
 // Office document controls share the existing persisted document reader settings.
 let documentToggle=document.querySelector('#documentReadingEnabled');

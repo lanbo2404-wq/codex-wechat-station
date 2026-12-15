@@ -18,8 +18,5 @@ if ($LASTEXITCODE -ne 0) { throw 'Dependency installation failed. Check the pip 
 }
 & $python -c 'import fastapi,uvicorn,psutil,pypdf,docx,openpyxl,fitz'
 if ($LASTEXITCODE -ne 0) { throw 'Bundled dependencies are missing. Download the full Windows x64 ZIP again.' }
-if (-not (Test-Path 'runtime\codex\bin\codex.exe')) { throw 'Codex runtime missing. Download the full Windows x64 release ZIP, not GitHub Source code.' }
 if (-not (Test-Path 'config.json')) { Copy-Item 'config.example.json' 'config.json' }
-& $python -c 'from local_backend import prepare; prepare()'
-if ($LASTEXITCODE -ne 0) { throw 'Local backend initialization failed.' }
-Write-Host 'Ready. Run login.cmd to sign in to Codex, open logged-in WeChat, then run start.cmd. Run doctor.cmd for diagnostics.'
+Write-Host 'Ready. Keep your existing AI backend and configuration. Open logged-in WeChat, then run start.cmd. The bridge does not need a model API key or a new Codex login.'

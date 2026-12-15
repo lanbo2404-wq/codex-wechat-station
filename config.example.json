@@ -1,4 +1,7 @@
 ﻿{
+  "backendMode": "external",
+  "backendUrl": "http://127.0.0.1:3001/api/chat",
+  "backendTokenPath": "",
   "port": 8793,
   "enabled": false,
   "autoReply": false,
